@@ -5,7 +5,6 @@
 //! SPDX-License-Identifier: MIT
 
 const std = @import("std");
-// const EnumField = std.builtin.Type.EnumField;
 const EnumField = struct {
     name: [:0]const u8,
     value: comptime_int,
