@@ -5,7 +5,10 @@
 //! SPDX-License-Identifier: MIT
 
 const std = @import("std");
-const EnumField = std.builtin.Type.EnumField;
+const EnumField = struct {
+    name: [:0]const u8,
+    value: comptime_int,
+};
 
 /// State transition errors
 pub const StateError = error{
@@ -84,8 +87,8 @@ pub fn StateMachineFromTable(
         event: if (EventType) |T| T else void,
     };
 
-    const state_type_count = comptime std.meta.fields(StateType).len;
-    const event_type_count = comptime if (EventType) |T| std.meta.fields(T).len else 0;
+    const state_type_count = comptime @typeInfo(StateType).@"enum".field_names.len;
+    const event_type_count = comptime if (EventType) |T| @typeInfo(T).@"enum".field_names.len else 0;
     const TransitionBitSet = std.StaticBitSet(state_type_count * state_type_count);
     const FinalStatesType = std.StaticBitSet(state_type_count);
 
@@ -98,7 +101,7 @@ pub fn StateMachineFromTable(
     const bits_per_cell = @as(u16, @max(state_enum_bits, event_enum_bits)) + 1;
     const total_bits = (bits_per_cell * state_type_count * @max(event_type_count, 1));
     const total_bytes = total_bits / 8 + 1;
-    const CellType = std.meta.Int(.unsigned, bits_per_cell);
+    const CellType = @Int(.unsigned, bits_per_cell);
     const EventPackedIntArray = if (EventType != null)
         [total_bytes]u8
     else
@@ -128,27 +131,29 @@ pub fn StateMachineFromTable(
             var instance: Self = .{};
             instance.internal.start_state = initial_state;
             instance.internal.current_state = initial_state;
-            instance.internal.final_states = FinalStatesType.initEmpty();
+            instance.internal.final_states = .empty;
             instance.internal.transition_handlers = &.{};
-            instance.internal.state_map = TransitionBitSet.initEmpty();
+            instance.internal.state_map = .empty;
             if (comptime EventType != null) {
-                instance.internal.events = .{0} ** total_bytes;
+                // instance.internal.events = .{0} ** total_bytes;
+                instance.internal.events = std.mem.zeroes(@TypeOf(instance.internal.events));
             }
 
             for (transitions) |t| {
-                const offset = (@intFromEnum(t.from) * state_type_count) + @intFromEnum(t.to);
+                const offset = (@backingInt(t.from) * state_type_count) + @backingInt(t.to);
                 instance.internal.state_map.setValue(offset, true);
 
                 if (comptime EventType != null) {
                     if (t.event) |event| {
                         const slot = computeEventSlot(event, t.from);
-                        std.mem.writePackedIntNative(CellType, &instance.internal.events, slot * bits_per_cell, @intFromEnum(t.to) + @as(CellType, 1));
+                        // std.mem.writePackedIntNative(CellType, &instance.internal.events, slot * bits_per_cell, @backingInt(t.to) + @as(CellType, 1));
+                        std.mem.writePackedInt(CellType, &instance.internal.events, slot * bits_per_cell, @backingInt(t.to) + @as(CellType, 1), std.builtin.Endian.native);
                     }
                 }
             }
 
             for (final_states) |f| {
-                instance.internal.final_states.setValue(@intFromEnum(f), true);
+                instance.internal.final_states.setValue(@backingInt(f), true);
             }
 
             return instance;
@@ -196,17 +201,17 @@ pub fn StateMachineFromTable(
         /// Returns `StateError.Invalid` if the final state is already added.
         pub fn addFinalState(self: *Self, final_state: StateType) !void {
             if (self.isFinalState(final_state)) return StateError.Invalid;
-            self.internal.final_states.setValue(@intFromEnum(final_state), true);
+            self.internal.final_states.setValue(@backingInt(final_state), true);
         }
 
         /// Returns true if the state machine is in a final state
         pub fn isInFinalState(self: *Self) bool {
-            return self.internal.final_states.isSet(@intFromEnum(self.currentState()));
+            return self.internal.final_states.isSet(@backingInt(self.currentState()));
         }
 
         /// Returns true if the argument is a final state
         pub fn isFinalState(self: *Self, state: StateType) bool {
-            return self.internal.final_states.isSet(@intFromEnum(state));
+            return self.internal.final_states.isSet(@backingInt(state));
         }
 
         /// Invoke all `handlers` when a state transition happens
@@ -227,9 +232,9 @@ pub fn StateMachineFromTable(
             if (comptime EventType != null) {
                 if (self.canTransitionFromTo(from, to)) {
                     const slot = computeEventSlot(event, from);
-                    const slot_val = std.mem.readPackedIntNative(CellType, &self.internal.events, slot * bits_per_cell);
+                    const slot_val = std.mem.readPackedInt(CellType, &self.internal.events, slot * bits_per_cell, .native);
                     if (slot_val != 0) return StateError.AlreadyDefined;
-                    std.mem.writePackedIntNative(CellType, &self.internal.events, slot * bits_per_cell, @as(CellType, @intCast(@intFromEnum(to))) + 1);
+                    std.mem.writePackedInt(CellType, &self.internal.events, slot * bits_per_cell, @as(CellType, @intCast(@backingInt(to))) + 1, .native);
                 } else return StateError.Invalid;
             }
         }
@@ -240,10 +245,10 @@ pub fn StateMachineFromTable(
             if (comptime EventType != null) {
                 const from_state = self.internal.current_state;
                 const slot = computeEventSlot(event, self.internal.current_state);
-                const to_state = std.mem.readPackedIntNative(CellType, &self.internal.events, slot * bits_per_cell);
+                const to_state = std.mem.readPackedInt(CellType, &self.internal.events, slot * bits_per_cell, .native);
                 if (to_state != 0) {
-                    try self.transitionToInternal(event, @as(StateType, @enumFromInt(to_state - 1)));
-                    return .{ .event = event, .from = from_state, .to = @as(StateType, @enumFromInt(to_state - 1)) };
+                    try self.transitionToInternal(event, @as(StateType, @fromBackingInt(@intCast(to_state - 1))));
+                    return .{ .event = event, .from = from_state, .to = @as(StateType, @fromBackingInt(@intCast(to_state - 1))) };
                 } else {
                     return StateError.Invalid;
                 }
@@ -252,13 +257,13 @@ pub fn StateMachineFromTable(
 
         /// Given an event and a from-state (usually the current state), return the slot index for the to-state
         fn computeEventSlot(event: EventTypeArg, from: StateType) usize {
-            return @as(usize, @intCast(@intFromEnum(from))) * event_type_count + @intFromEnum(event);
+            return @as(usize, @intCast(@backingInt(from))) * event_type_count + @backingInt(event);
         }
 
         /// Add a valid state transition
         /// Returns `StateError.AlreadyDefined` if the transition is already defined
         pub fn addTransition(self: *Self, from: StateType, to: StateType) !void {
-            const offset: usize = (@as(usize, @intCast(@intFromEnum(from))) * state_type_count) + @intFromEnum(to);
+            const offset: usize = (@as(usize, @intCast(@backingInt(from))) * state_type_count) + @backingInt(to);
             if (self.internal.state_map.isSet(offset)) return StateError.AlreadyDefined;
             self.internal.state_map.setValue(offset, true);
         }
@@ -270,13 +275,13 @@ pub fn StateMachineFromTable(
 
         /// Returns true if the transition is possible
         pub fn canTransitionTo(self: *Self, new_state: StateType) bool {
-            const offset: usize = (@as(usize, @intCast(@intFromEnum(self.currentState()))) * state_type_count) + @intFromEnum(new_state);
+            const offset: usize = (@as(usize, @intCast(@backingInt(self.currentState()))) * state_type_count) + @backingInt(new_state);
             return self.internal.state_map.isSet(offset);
         }
 
         /// Returns true if the transition `from` -> `to` is possible
         pub fn canTransitionFromTo(self: *Self, from: StateType, to: StateType) bool {
-            const offset: usize = (@as(usize, @intCast(@intFromEnum(from))) * state_type_count) + @intFromEnum(to);
+            const offset: usize = (@as(usize, @intCast(@backingInt(from))) * state_type_count) + @backingInt(to);
             return self.internal.state_map.isSet(offset);
         }
 
@@ -328,11 +333,11 @@ pub fn StateMachineFromTable(
 
             /// Next valid state, or null if no more valid states are available
             pub fn next(self: *@This()) ?StateEnum {
-                inline for (std.meta.fields(StateType), 0..) |field, i| {
+                inline for (@typeInfo(StateType).@"enum".field_values, 0..) |fieldValue, i| {
                     if (i == self.index) {
                         self.index += 1;
-                        if (self.fsm.canTransitionTo(@as(StateType, @enumFromInt(field.value)))) {
-                            return @as(StateType, @enumFromInt(field.value));
+                        if (self.fsm.canTransitionTo(@as(StateType, @fromBackingInt(fieldValue)))) {
+                            return @as(StateType, @fromBackingInt(fieldValue));
                         }
                     }
                 }
@@ -374,7 +379,7 @@ pub fn StateMachineFromTable(
                 try writer.print("    node [shape = {s} fixedsize = {}];", .{ options.shape_final_state, options.fixed_shape_size });
                 var final_it = self.internal.final_states.iterator(.{ .kind = .set, .direction = .forward });
                 while (final_it.next()) |index| {
-                    try writer.print(" \"{s}\" ", .{@tagName(@as(StateType, @enumFromInt(index)))});
+                    try writer.print(" \"{s}\" ", .{@tagName(@as(StateType, @fromBackingInt(@intCast(index))))});
                 }
 
                 try writer.print(";\n", .{});
@@ -389,26 +394,26 @@ pub fn StateMachineFromTable(
 
             var it = self.internal.state_map.iterator(.{ .kind = .set, .direction = .forward });
             while (it.next()) |index| {
-                const from = @as(StateType, @enumFromInt(index / state_type_count));
-                const to = @as(StateType, @enumFromInt(index % state_type_count));
+                const from = @as(StateType, @fromBackingInt(@intCast(index / state_type_count)));
+                const to = @as(StateType, @fromBackingInt(@intCast(index % state_type_count)));
 
                 try writer.print("    \"{s}\" -> \"{s}\"", .{ @tagName(from), @tagName(to) });
 
                 if (EventType) |T| {
                     if (options.show_events) {
-                        const events_start_offset = @as(usize, @intCast(@intFromEnum(from))) * event_type_count;
+                        const events_start_offset = @as(usize, @intCast(@backingInt(from))) * event_type_count;
                         var transition_name_buf: [4096]u8 = undefined;
                         var transition_name = std.Io.Writer.fixed(&transition_name_buf);
                         for (0..event_type_count) |event_index| {
-                            const slot_val = std.mem.readPackedIntNative(CellType, &self.internal.events, (events_start_offset + event_index) * bits_per_cell);
-                            if (slot_val > 0 and (slot_val - 1) == @intFromEnum(to)) {
+                            const slot_val = std.mem.readPackedInt(CellType, &self.internal.events, (events_start_offset + event_index) * bits_per_cell, .native);
+                            if (slot_val > 0 and (slot_val - 1) == @backingInt(to)) {
                                 if (transition_name.buffered().len == 0) {
                                     try writer.print(" [label = \"", .{});
                                 }
                                 if (transition_name.buffered().len > 0) {
                                     try transition_name.print(" || ", .{});
                                 }
-                                try transition_name.print("{s}", .{@tagName(@as(T, @enumFromInt(event_index)))});
+                                try transition_name.print("{s}", .{@tagName(@as(T, @fromBackingInt(@intCast(event_index))))});
                             }
                         }
                         if (transition_name.buffered().len > 0) {
@@ -633,7 +638,7 @@ pub fn FsmFromText(comptime input: []const u8) type {
             break :blk @Enum(EventTag, .nonexhaustive, &field_names, &field_values);
         } else null;
 
-        return StateMachine(StateEnum, EventEnum, @as(StateEnum, @enumFromInt(start_state_index)));
+        return StateMachine(StateEnum, EventEnum, @as(StateEnum, @fromBackingInt(@intCast(start_state_index))));
     }
 }
 
@@ -659,9 +664,9 @@ pub const Interface = struct {
     /// proper functions in the given implementer type.
     pub fn make(comptime InterfaceType: type, comptime Implementer: type) InterfaceType {
         var instance: InterfaceType = undefined;
-        inline for (std.meta.fields(InterfaceType)) |f| {
-            if (comptime std.meta.hasFn(Implementer, f.name)) {
-                @field(instance, f.name) = @field(Implementer, f.name);
+        inline for (@typeInfo(InterfaceType).@"struct".field_names) |f| {
+            if (comptime std.meta.hasFn(Implementer, f)) {
+                @field(instance, f) = @field(Implementer, f);
             }
         }
         return instance;
