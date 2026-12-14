@@ -103,7 +103,6 @@ pub fn StateMachineFromTable(
     const total_bits = (bits_per_cell * state_type_count * @max(event_type_count, 1));
     const total_bytes = total_bits / 8 + 1;
     const CellType = @Int(.unsigned, bits_per_cell);
-
     const EventPackedIntArray = if (EventType != null)
         [total_bytes]u8
     else
@@ -335,12 +334,11 @@ pub fn StateMachineFromTable(
 
             /// Next valid state, or null if no more valid states are available
             pub fn next(self: *@This()) ?StateEnum {
-                // inline for (std.meta.fields(StateType), 0..) |field, i| {
                 inline for (@typeInfo(StateType).@"enum".field_values, 0..) |fieldValue, i| {
                     if (i == self.index) {
                         self.index += 1;
-                        if (self.fsm.canTransitionTo(@as(StateType, @fromBackingInt(@intCast(fieldValue))))) {
-                            return @as(StateType, @fromBackingInt(@intCast(fieldValue)));
+                        if (self.fsm.canTransitionTo(@as(StateType, @fromBackingInt(fieldValue)))) {
+                            return @as(StateType, @fromBackingInt(fieldValue));
                         }
                     }
                 }
@@ -667,7 +665,6 @@ pub const Interface = struct {
     /// proper functions in the given implementer type.
     pub fn make(comptime InterfaceType: type, comptime Implementer: type) InterfaceType {
         var instance: InterfaceType = undefined;
-        // inline for (std.meta.fields(InterfaceType)) |f| {
         inline for (@typeInfo(InterfaceType).@"struct".field_names) |f| {
             if (comptime std.meta.hasFn(Implementer, f)) {
                 @field(instance, f) = @field(Implementer, f);
